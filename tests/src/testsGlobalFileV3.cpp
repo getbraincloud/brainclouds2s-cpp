@@ -71,6 +71,14 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
     BrainCloudS2SGlobalFileV3 *gfv3 = pContext->getGlobalFileV3();
     REQUIRE(gfv3 != nullptr);
 
+    // The sections below work inside s2s_test_folder; create it if this app doesn't have it yet.
+    if (getStatus(runGFV3(pContext, [&](S2SCallback cb)
+                          { gfv3->sysLookupFolder("s2s_test_folder", cb); })) != 200)
+    {
+        runGFV3(pContext, [&](S2SCallback cb)
+                { gfv3->sysCreateFolder("", -1, "s2s_test_folder", "S2S integration test root", false, cb); });
+    }
+
     std::string gfv3FolderTreeId;
     std::string gfv3FileId;
     int gfv3FileVersion = 1;
