@@ -3,6 +3,7 @@
 #include <brainclouds2s-globalfilev3.h>
 #include <json/json.h>
 #include <chrono>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,18 @@ namespace
             return 0;
         return data["status"].asInt();
     }
+
+    // Unique per run so parallel runs on the same app don't collide.
+    static std::string uniqueFolder()
+    {
+        std::random_device rd;
+        std::mt19937_64 gen(rd());
+        static const char hex[] = "0123456789abcdef";
+        std::string name = "ut_";
+        for (int i = 0; i < 12; ++i)
+            name += hex[gen() % 16];
+        return name;
+    }
 }
 
 TEST_CASE("GlobalFileV3", "[GFV3]")
@@ -79,6 +92,8 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
     static std::string gfv3FolderTreeId;
     static std::string gfv3FileId;
     static int gfv3FileVersion = 1;
+    static const std::string folder = uniqueFolder();
+    static const std::string renamed = folder + "_renamed";
 
     SECTION("GetGlobalFileList")
     {
@@ -101,7 +116,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysCreateFolder(
-                                           "s2s_test_folder", -1, "s2s_test_folder_2",
+                                           "s2s_test_folder", -1, folder,
                                            "S2S integration test folder", false, cb); });
         REQUIRE(getStatus(result) == 200);
 
@@ -146,7 +161,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysGetFileInfoSimple(
-                                           "s2s_test_folder/s2s_test_folder_2", "s2s_test_file.txt", cb); });
+                                           "s2s_test_folder/" + folder, "s2s_test_file.txt", cb); });
         REQUIRE(getStatus(result) == 200);
     }
 
@@ -155,7 +170,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysCheckFilenameExists(
-                                           "s2s_test_folder/s2s_test_folder_2", "s2s_test_file.txt", cb); });
+                                           "s2s_test_folder/" + folder, "s2s_test_file.txt", cb); });
         REQUIRE(getStatus(result) == 200);
     }
 
@@ -164,7 +179,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysCheckFullpathFilenameExists(
-                                           "s2s_test_folder/s2s_test_folder_2/s2s_test_file.txt", cb); });
+                                           "s2s_test_folder/" + folder + "/s2s_test_file.txt", cb); });
         REQUIRE(getStatus(result) == 200);
     }
 
@@ -200,7 +215,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
     {
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
-                                     { gfv3->sysRenameFolder(gfv3FolderTreeId, -1, "s2s_test_folder_renamed", cb); });
+                                     { gfv3->sysRenameFolder(gfv3FolderTreeId, -1, renamed, cb); });
         REQUIRE(getStatus(result) == 200);
     }
 
@@ -209,7 +224,7 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysDeleteGlobalFiles(
-                                           gfv3FolderTreeId, "s2s_test_folder/s2s_test_folder_renamed",
+                                           gfv3FolderTreeId, "s2s_test_folder/" + renamed,
                                            -1, true, cb); });
         REQUIRE(getStatus(result) == 200);
     }
@@ -219,8 +234,23 @@ TEST_CASE("GlobalFileV3", "[GFV3]")
         REQUIRE(ready);
         std::string result = runGFV3(pContext, [&](S2SCallback cb)
                                      { gfv3->sysDeleteFolder(
-                                           gfv3FolderTreeId, "s2s_test_folder/s2s_test_folder_renamed",
+                                           gfv3FolderTreeId, "s2s_test_folder/" + renamed,
                                            -1, true, cb); });
+
+        // Removes this run's folder if an earlier section failed.
+        for (const std::string &name : {folder, renamed})
+        {
+            std::string path = "s2s_test_folder/" + name;
+            Json::Value found;
+            Json::Reader reader;
+            reader.parse(runGFV3(pContext, [&](S2SCallback cb)
+                                 { gfv3->sysLookupFolder(path, cb); }),
+                         found);
+            std::string treeId = found["status"].asInt() == 200 ? found["data"]["treeId"].asString() : "";
+            if (!treeId.empty())
+                runGFV3(pContext, [&](S2SCallback cb)
+                        { gfv3->sysDeleteFolder(treeId, path, -1, true, cb); });
+        }
         REQUIRE(getStatus(result) == 200);
     }
 }
