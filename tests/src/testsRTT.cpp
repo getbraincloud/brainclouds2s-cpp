@@ -5,95 +5,62 @@
 // Writes directly to stderr so step logs appear live regardless of Catch's stdout capture
 #define RTT_LOG(msg) do { fprintf(stderr, "%s\n", msg); fflush(stderr); } while(0)
 
-///////////////////////////////////////////////////////////////////////////////
-// RTT Flow scenario
-///////////////////////////////////////////////////////////////////////////////
-
-TEST_CASE("RTT EnableRTT", "[S2S]")
+namespace
 {
-    loadIdsIfNot();
-    auto pContext = S2SContext::create(
+    class TestConnectCallback final : public BrainCloud::IRTTConnectCallback
+    {
+    public:
+        std::string ret;
+        bool processed = false;
+        void rttConnectSuccess() override { processed = true; }
+        void rttConnectFailure(const std::string& errorMessage) override
+        {
+            processed = true;
+            ret = errorMessage;
+        }
+    };
+
+    // Enable RTT and wait (30s max) for the connect result
+    bool enableAndWait(S2SContextRef pContext, TestConnectCallback& cb)
+    {
+        cb = TestConnectCallback();
+        pContext->getRTTService()->enableRTT(&cb, true);
+
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!cb.processed && std::chrono::steady_clock::now() < deadline)
+        {
+            pContext->runCallbacks(10);
+        }
+        if (!cb.ret.empty())
+        {
+            fprintf(stderr, "RTT connect FAILED: %s\n", cb.ret.c_str());
+            fflush(stderr);
+        }
+        return cb.processed && cb.ret.empty();
+    }
+
+    S2SContextRef createRttContext()
+    {
+        loadIdsIfNot();
+        auto pContext = S2SContext::create(
             BRAINCLOUD_APP_ID,
             BRAINCLOUD_SERVER_NAME,
             BRAINCLOUD_SERVER_SECRET,
             BRAINCLOUD_SERVER_URL,
             false
-    );
-    pContext->setLogEnabled(true);
-
-    SECTION("RTT Connection")
-    {
-        RTT_LOG("Step 1: Authenticating...");
-        auto retAuth = runAuth(pContext);
-        RTT_LOG(retAuth ? "Step 1: Auth succeeded" : "Step 1: Auth FAILED");
-        REQUIRE(retAuth);
-
-        // brainCloud RTT Connection callbacks
-        class TestConnectCallback final : public BrainCloud::IRTTConnectCallback
-        {
-        public:
-            std::string ret;
-            bool processed = false;
-            void rttConnectSuccess() override{
-                processed = true;
-            };
-
-            void rttConnectFailure(const std::string& errorMessage) override{
-                processed = true;
-                ret = errorMessage;
-            };
-        }rttConnectCallback;
-
-        RTT_LOG("Step 2: Enabling RTT...");
-        BrainCloudRTT* rttService = pContext->getRTTService();
-        rttService->enableRTT(&rttConnectCallback, true);
-
-        bool done = false;
-        do
-        {
-            pContext->runCallbacks();
-
-            if(rttConnectCallback.processed) {
-                done = true;
-            }
-        }while (!done);
-
-        if (rttConnectCallback.ret.empty()) {
-            RTT_LOG("Step 2: RTT connected successfully");
-        } else {
-            fprintf(stderr, "Step 2: RTT connect FAILED: %s\n", rttConnectCallback.ret.c_str());
-            fflush(stderr);
-        }
-
-        // 3. ensure we got a good response (no error message)
-        REQUIRE(rttConnectCallback.processed);
-        REQUIRE(rttConnectCallback.ret.empty());
-
-        // 4. ensure rtt has been enabled
-        REQUIRE(rttService->getRTTEnabled());
-        RTT_LOG("Step 3: RTT enabled confirmed");
+        );
+        pContext->setLogEnabled(true);
+        return pContext;
     }
 }
 
-TEST_CASE("RTT RegisterCallbacks", "[S2S]") {
-
-    loadIdsIfNot();
-    auto pContext = S2SContext::create(
-        BRAINCLOUD_APP_ID,
-        BRAINCLOUD_SERVER_NAME,
-        BRAINCLOUD_SERVER_SECRET,
-        BRAINCLOUD_SERVER_URL,
-        false
-    );
-
-    SECTION("RTT Connection")
+TEST_CASE("RTT", "[S2S]")
+{
+    SECTION("EnableAndReceive")
     {
-        pContext->setLogEnabled(true);
-
+        auto pContext = createRttContext();
         RTT_LOG("Step 1: Authenticating...");
-        auto retAuth = runAuth(pContext);
-        RTT_LOG(retAuth ? "Step 1: Auth succeeded" : "Step 1: Auth FAILED");
-        REQUIRE(retAuth);
+        REQUIRE(runAuth(pContext));
 
         BrainCloudRTT* rttService = pContext->getRTTService();
 
@@ -103,50 +70,13 @@ TEST_CASE("RTT RegisterCallbacks", "[S2S]") {
             void rttCallback(const std::string& jsonData) {
                 receivedCallback = true;
                 s2s_log("Received RTT Callback: ", jsonData);
-                fprintf(stderr, "Step 6: RTT callback received\n");
-                fflush(stderr);
             }
         }testRTTCallback;
         rttService->registerRTTCallback(ServiceName::Chat, &testRTTCallback);
 
-        // brainCloud RTT Connection callbacks
-        class TestConnectCallback final : public BrainCloud::IRTTConnectCallback
-        {
-        public:
-            std::string ret;
-            bool processed = false;
-            void rttConnectSuccess() override {
-                processed = true;
-            };
-
-            void rttConnectFailure(const std::string& errorMessage) override {
-                processed = true;
-                ret = errorMessage;
-            };
-        }rttConnectCallback;
-
         RTT_LOG("Step 2: Enabling RTT...");
-        rttService->enableRTT(&rttConnectCallback, true);
-
-        bool done = false;
-        do
-        {
-            pContext->runCallbacks();
-
-            if (rttConnectCallback.processed) {
-                done = true;
-            }
-        } while (!done);
-
-        if (rttConnectCallback.ret.empty()) {
-            RTT_LOG("Step 2: RTT connected successfully");
-        } else {
-            fprintf(stderr, "Step 2: RTT connect FAILED: %s\n", rttConnectCallback.ret.c_str());
-            fflush(stderr);
-        }
-
-        REQUIRE(rttConnectCallback.processed);
-        REQUIRE(rttConnectCallback.ret.empty());
+        TestConnectCallback rttConnectCallback;
+        REQUIRE(enableAndWait(pContext, rttConnectCallback));
         REQUIRE(rttService->getRTTEnabled());
 
         const std::string channelId = BRAINCLOUD_APP_ID + ":sy:test";
@@ -162,9 +92,7 @@ TEST_CASE("RTT RegisterCallbacks", "[S2S]") {
         }";
 
         RTT_LOG("Step 3: Joining chat channel...");
-        auto ret = run(joinChannelRequest, pContext);
-        RTT_LOG(ret ? "Step 3: Channel joined" : "Step 3: Channel join FAILED");
-        REQUIRE(ret);
+        REQUIRE(run(joinChannelRequest, pContext));
 
         const std::string sendMessageRequest = "{ \
             \"service\": \"chat\", \
@@ -185,9 +113,7 @@ TEST_CASE("RTT RegisterCallbacks", "[S2S]") {
         }";
 
         RTT_LOG("Step 4: Sending chat message...");
-        ret = run(sendMessageRequest, pContext);
-        RTT_LOG(ret ? "Step 4: Message sent" : "Step 4: Message send FAILED");
-        REQUIRE(ret);
+        REQUIRE(run(sendMessageRequest, pContext));
 
         RTT_LOG("Step 5: Waiting for RTT callback (up to 10s)...");
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -197,10 +123,24 @@ TEST_CASE("RTT RegisterCallbacks", "[S2S]") {
             pContext->runCallbacks(100);
         }
 
-        if (!testRTTCallback.receivedCallback) {
-            RTT_LOG("Step 5: Timed out waiting for RTT callback");
-        }
-
         REQUIRE(testRTTCallback.receivedCallback);
+    }
+
+    SECTION("Disable")
+    {
+        auto pContext = createRttContext();
+        REQUIRE(runAuth(pContext));
+
+        BrainCloudRTT* rttService = pContext->getRTTService();
+        TestConnectCallback cb;
+        REQUIRE(enableAndWait(pContext, cb));
+        REQUIRE(rttService->getRTTEnabled());
+
+        rttService->disableRTT();
+        REQUIRE_FALSE(rttService->getRTTEnabled());
+
+        // Enabling again works
+        REQUIRE(enableAndWait(pContext, cb));
+        REQUIRE(rttService->getRTTEnabled());
     }
 }

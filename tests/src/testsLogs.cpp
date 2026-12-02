@@ -1,40 +1,101 @@
 #include "tests.h"
 #include "catch.hpp"
 
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
 
 ///////////////////////////////////////////////////////////////////////////////
-// Test logs
+// Logging
 ///////////////////////////////////////////////////////////////////////////////
 
-TEST_CASE("Logs LogToFile", "Logging")
+namespace
 {
-    loadIdsIfNot();
-    auto pContext = S2SContext::create(
-        BRAINCLOUD_APP_ID,
-        BRAINCLOUD_SERVER_NAME,
-        BRAINCLOUD_SERVER_SECRET,
-        BRAINCLOUD_SERVER_URL,
-        false
-    );
-
-    std::string logPath = getExecutableDir() + "/testLog.log";
-
-    logToFile(logPath);
-
-    pContext->setLogEnabled(true);
-    
-    
-
-    SECTION("RTT Connection")
+    // Restores console logging and redaction even when a REQUIRE throws
+    struct LogFileGuard
     {
-        // 1. authenticate (if autoAuth is false)
-        auto retAuth = runAuth(pContext);
-        REQUIRE(retAuth);
+        std::string path;
+        explicit LogFileGuard(const std::string& p) : path(p)
+        {
+            std::remove(path.c_str());
+            logToFile(path);
+        }
+        ~LogFileGuard()
+        {
+            logToFile("");
+            showSecretLogs(false);
+            std::remove(path.c_str());
+        }
+        std::string read() const
+        {
+            std::ifstream in(path.c_str());
+            std::stringstream ss;
+            ss << in.rdbuf();
+            return ss.str();
+        }
+    };
 
-        // 2. enable rtt and hookup connect callback
-        bool done = false;
+    S2SContextRef createLoggingContext()
+    {
+        loadIdsIfNot();
+        auto pContext = S2SContext::create(
+            BRAINCLOUD_APP_ID,
+            BRAINCLOUD_SERVER_NAME,
+            BRAINCLOUD_SERVER_SECRET,
+            BRAINCLOUD_SERVER_URL,
+            false
+        );
+        pContext->setLogEnabled(true);
+        return pContext;
+    }
+}
 
-        // brainCloud RTT Connection callbacks
+TEST_CASE("Logging", "[Logging]")
+{
+    SECTION("SecretRedaction")
+    {
+        LogFileGuard log(getExecutableDir() + "/testRedaction.log");
+
+        // Redacted by default
+        {
+            showSecretLogs(false);
+            auto pContext = createLoggingContext();
+            REQUIRE(runAuth(pContext));
+            const std::string sessionId = pContext->getSessionId();
+            REQUIRE_FALSE(sessionId.empty());
+
+            std::string text = log.read();
+            REQUIRE_FALSE(text.empty());
+            // Compare positions only, so a failure never prints the values
+            bool secretShown = text.find(BRAINCLOUD_SERVER_SECRET) != std::string::npos;
+            bool sessionShown = text.find(sessionId) != std::string::npos;
+            REQUIRE_FALSE(secretShown);
+            REQUIRE_FALSE(sessionShown);
+            REQUIRE(text.find("[REDACTED]") != std::string::npos);
+        }
+
+        // Shown when enabled
+        {
+            std::remove(log.path.c_str());
+            showSecretLogs(true);
+            auto pContext = createLoggingContext();
+            REQUIRE(runAuth(pContext));
+
+            std::string text = log.read();
+            bool sessionShown = text.find(pContext->getSessionId()) != std::string::npos;
+            REQUIRE(sessionShown);
+        }
+    }
+
+    SECTION("LogToFile")
+    {
+        LogFileGuard log(getExecutableDir() + "/testLog.log");
+        auto pContext = createLoggingContext();
+
+        REQUIRE(runAuth(pContext));
+
+        // Logging stays on the file through an RTT connect
         class TestConnectCallback final : public BrainCloud::IRTTConnectCallback
         {
         public:
@@ -53,52 +114,16 @@ TEST_CASE("Logs LogToFile", "Logging")
         BrainCloudRTT* rttService = pContext->getRTTService();
         rttService->enableRTT(&rttConnectCallback, true);
 
-        do
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!rttConnectCallback.processed && std::chrono::steady_clock::now() < deadline)
         {
-            pContext->runCallbacks();
+            pContext->runCallbacks(100);
+        }
 
-            if (rttConnectCallback.processed) {
-                done = true;
-            }
-        } while (!done);
-
-        // 3. ensure we got a good response (no error message)
         REQUIRE(rttConnectCallback.processed);
         REQUIRE(rttConnectCallback.ret.empty());
-
-        // 4. ensure rtt has been enabled
         REQUIRE(rttService->getRTTEnabled());
-
-        //reset this so logs go back to console
-        logToFile("");
-    }
-}
-
-TEST_CASE("Secret Obfuscation", "Logging")
-{
-    loadIdsIfNot();
-    auto pContext = S2SContext::create(
-        BRAINCLOUD_APP_ID,
-        BRAINCLOUD_SERVER_NAME,
-        BRAINCLOUD_SERVER_SECRET,
-        BRAINCLOUD_SERVER_URL,
-        false
-    );
-    pContext->setLogEnabled(true);
-
-
-    SECTION("Disable Secret Obfuscation") 
-    {
-        showSecretLogs(true);
-        auto retAuth = runAuth(pContext);
-        REQUIRE(retAuth);
-    }
-
-    SECTION("Enable Secret Obfuscation")
-    {
-        showSecretLogs(false);
-
-        auto retAuth = runAuth(pContext);
-        REQUIRE(retAuth);
+        REQUIRE(log.read().find("[S2S SEND") != std::string::npos);
+        REQUIRE(log.read().find("[S2S RECV") != std::string::npos);
     }
 }

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites time="17.560">
+  <testsuite name="cpp_s2s" tests="48" failures="0" errors="0" time="17.560">
+    <testcase classname="GlobalFileV3" name="GetGlobalFileList" time="0.106"/>
+    <testcase classname="GlobalFileV3" name="LookupFolder" time="0.079"/>
+    <testcase classname="GlobalFileV3" name="CreateFolder" time="0.092"/>
+    <testcase classname="GlobalFileV3" name="UploadGlobalFile" time="0.312"/>
+    <testcase classname="GlobalFileV3" name="GetFileInfo" time="0.081"/>
+    <testcase classname="GlobalFileV3" name="GetFileInfoSimple" time="0.147"/>
+    <testcase classname="GlobalFileV3" name="CheckFilenameExists" time="0.080"/>
+    <testcase classname="GlobalFileV3" name="CheckFullpathFilenameExists" time="0.158"/>
+    <testcase classname="GlobalFileV3" name="GetGlobalCDNUrl" time="0.097"/>
+    <testcase classname="GlobalFileV3" name="CopyGlobalFile" time="0.203"/>
+    <testcase classname="GlobalFileV3" name="MoveGlobalFile" time="0.302"/>
+    <testcase classname="GlobalFileV3" name="RenameFolder" time="0.091"/>
+    <testcase classname="GlobalFileV3" name="DeleteGlobalFiles" time="0.245"/>
+    <testcase classname="GlobalFileV3" name="DeleteFolder" time="0.096"/>
+    <testcase classname="Logging" name="SecretRedaction" time="0.277"/>
+    <testcase classname="Logging" name="LogToFile" time="0.707"/>
+    <testcase classname="PRL" name="IsPreReadyLaunch" time="0.002"/>
+    <testcase classname="PRL" name="GetTimeoutSecs" time="0.003"/>
+    <testcase classname="PRL" name="ParseServerContext" time="0.002"/>
+    <testcase classname="RTT" name="EnableAndReceive" time="0.812"/>
+    <testcase classname="RTT" name="Disable" time="1.131"/>
+    <testcase classname="CreateContext" name="Create" time="0.004"/>
+    <testcase classname="ValidContext" name="Authenticate" time="0.094"/>
+    <testcase classname="ValidContext" name="RunScript" time="0.184"/>
+    <testcase classname="ValidContext" name="SuccessiveCalls" time="0.535"/>
+    <testcase classname="ValidContext" name="BadRequestJson" time="0.232"/>
+    <testcase classname="ValidContext" name="BadRequest" time="0.250"/>
+    <testcase classname="ValidContext" name="RunScriptUnicode" time="0.263"/>
+    <testcase classname="ValidContext" name="RequestBeforeAuthFails" time="0.263"/>
+    <testcase classname="BadServerSecret" name="AuthFails" time="0.256"/>
+    <testcase classname="BadServerSecret" name="SuccessiveCallsFail" time="0.086"/>
+    <testcase classname="BadRequests" name="SingleBadRequest" time="0.178"/>
+    <testcase classname="BadRequests" name="QueueWithOneBad" time="0.532"/>
+    <testcase classname="Callbacks" name="RunWithTimeout" time="0.428"/>
+    <testcase classname="Callbacks" name="NullCallback" time="0.298"/>
+    <testcase classname="Callbacks" name="ErrorReturnsJson" time="0.123"/>
+    <testcase classname="Sync" name="Request" time="0.507"/>
+    <testcase classname="Heartbeat" name="KeepsSessionAlive" time="1.422"/>
+    <testcase classname="AutoAuth" name="FirstRequestAuthenticates" time="0.359"/>
+    <testcase classname="AutoAuth" name="RunScript" time="0.234"/>
+    <testcase classname="AutoAuth" name="SuccessiveCalls" time="0.624"/>
+    <testcase classname="AutoAuth" name="BadRequest" time="0.603"/>
+    <testcase classname="AutoAuth" name="BadSecretFails" time="0.304"/>
+    <testcase classname="SessionExpiry" name="PacketLevelRecovers" time="0.956"/>
+    <testcase classname="SessionExpiry" name="MessageLevelRecovers" time="0.134"/>
+    <testcase classname="SessionExpiry" name="RetryLimit" time="0.097"/>
+    <testcase classname="SessionExpiry" name="ReauthFailureFailsQueue" time="0.104"/>
+    <testcase classname="SessionExpiry" name="OtherErrorsNotRetried" time="0.031"/>
+  </testsuite>
+</testsuites>

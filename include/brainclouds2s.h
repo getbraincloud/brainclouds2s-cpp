@@ -38,7 +38,7 @@ namespace BrainCloud {
 
     static const std::vector<std::string> sensitiveKeys = 
     {
-            "secretKey", "serverSecret", "ApiKey", "secret", "token", "X-RTT-SECRET"
+            "secretKey", "serverSecret", "ApiKey", "secret", "token", "X-RTT-SECRET", "sessionId"
     };
 
     extern std::string g_logFilePath;

@@ -5,6 +5,7 @@
 #include "RTTComms.h"
 #include <curl/curl.h>
 #include "S2SCurlShare.h"
+#include "brainclouds2s-testhooks.h"
 #include <json/json.h>
 
 
@@ -27,12 +28,56 @@ namespace BrainCloud {
 // Error code for expired session
     static const int SERVER_SESSION_EXPIRED = 40365;
 
+// Re-auth + resend attempts per request before the expiry goes to the callback
+    static const int MAX_SESSION_EXPIRED_RETRIES = 3;
+
 // 30 minutes heartbeat interval
     static const int HEARTBEAT_INTERVALE_MS = 60 * 30 * 1000;
 
     static std::string toString(const Json::Value &json) {
         Json::FastWriter writer;
         return writer.write(json);
+    }
+
+    static Json::Value makeError(const std::string &message) {
+        Json::Value json(Json::ValueType::objectValue);
+        json["status"] = 900;
+        json["message"] = message;
+        return json;
+    }
+
+    // The message if there is one, else the packet, else a generated 900.
+    static Json::Value responseFromBody(const std::string &body) {
+        Json::Value data;
+        Json::Reader reader;
+        if (!reader.parse(body.c_str(), data) || !data.isObject()) {
+            return makeError("Failed to parse json");
+        }
+
+        const auto &messageResponses = data["messageResponses"];
+        if (messageResponses.isArray() && messageResponses.size() > 0 &&
+            messageResponses[0].isObject()) {
+            return messageResponses[0];
+        }
+
+        if (data["status"].isNumeric()) return data;
+        return makeError("Malformed json");
+    }
+
+    static bool isSessionExpired(const Json::Value &response) {
+        return response["status"].isNumeric() && response["status"].asInt() != 200 &&
+               response["reason_code"].isNumeric() &&
+               response["reason_code"].asInt() == SERVER_SESSION_EXPIRED;
+    }
+
+    static bool isSessionExpired(const std::string &body) {
+        return isSessionExpired(responseFromBody(body));
+    }
+
+    static bool isAuthPacket(const Json::Value &packet) {
+        const auto &messages = packet["messages"];
+        return messages.isArray() && messages.size() > 0 && messages[0].isObject() &&
+               messages[0]["service"].asString() == "authenticationV2";
     }
 
     std::string g_logFilePath;
@@ -79,13 +124,17 @@ namespace BrainCloud {
             S2SCallback callback;
         };
 
-        void authenticateInternal(const AuthenticateCallback &callback);
+        void authenticateInternal(const AuthenticateCallback &callback, bool atFront = false);
 
-        void onAuthenticateResult(const Json::Value &json, const S2SCallback &callback);
+        void onAuthenticateResult(const Json::Value &json, const S2SCallback &callback,
+                                  bool callbackIsFirstQueued);
+
+        void reauthenticateAndResend();
 
         void queueRequest(const std::string &json, const S2SCallback &callback);
 
-        void queueRequestPacket(const Json::Value &json, const S2SCallback &callback);
+        void queueRequestPacket(const Json::Value &json, const S2SCallback &callback,
+                                bool atFront = false);
 
         void s2sRequest(const Json::Value &json, const S2SCallback &callback);
 
@@ -111,6 +160,8 @@ namespace BrainCloud {
 
         bool m_autoAuth = false;
 
+        void setSessionId(const std::string &sessionId) { m_sessionId = sessionId; }
+
         enum State {
             Disconnected = 0,
             Authenticating = 1,
@@ -120,6 +171,9 @@ namespace BrainCloud {
         bool m_logEnabled = false;
         std::atomic <State> m_state;
         int m_packetId = 0;
+        int m_sessionExpiredRetries = 0;
+
+        S2STestHooks::Transport m_transport;
 
         std::chrono::system_clock::time_point m_heartbeatStartTime;
         std::chrono::milliseconds m_heartbeatInverval;
@@ -196,7 +250,7 @@ namespace BrainCloud {
         m_rttComms->enableLogging(enabled);
     }
 
-    void S2SContext_internal::authenticateInternal(const AuthenticateCallback &callback) {
+    void S2SContext_internal::authenticateInternal(const AuthenticateCallback &callback, bool atFront) {
         // Build the authentication json
         Json::Value json(Json::ValueType::objectValue);
         json["packetId"] = 0;
@@ -215,23 +269,11 @@ namespace BrainCloud {
         m_state = State::Authenticating;
         auto pThis = shared_from_this();
         queueRequestPacket(json, [pThis, callback](const std::string &dataStr) {
-            Json::Value data;
-            Json::Reader reader;
-            bool parsingSuccessful = reader.parse(dataStr.c_str(), data);
-            if (!parsingSuccessful) {
-                Json::Value json(Json::ValueType::objectValue);
-                json["status"] = 900;
-                json["message"] = "Failed to parse json";
-                callback(json);
-                return;
-            }
-
-            const auto &messageResponses = data["messageResponses"];
-            if (!messageResponses.isNull() &&
-                messageResponses.size() > 0 &&
-                messageResponses[0]["status"].isInt() &&
-                messageResponses[0]["status"].asInt() == 200) {
-                const auto &message = messageResponses[0];
+            Json::Value message = responseFromBody(dataStr);
+            if (message["status"].isNumeric() && message["status"].asInt() == 200) {
+                Json::Value data;
+                Json::Reader reader;
+                reader.parse(dataStr.c_str(), data);
 
                 pThis->m_state = State::Authenticated;
                 pThis->m_packetId = data["packetId"].asInt() + 1;
@@ -244,16 +286,14 @@ namespace BrainCloud {
                 }
 
                 pThis->startHeartbeat();
-                callback(message);
-            } else {
-                Json::Value json(Json::ValueType::objectValue);
-                json["status"] = 900;
-                json["message"] = "Malformed json";
-                callback(json);
+
+                if (pThis->m_logEnabled) {
+                    s2s_log("Session ID: ", g_showSecretLogs ? pThis->m_sessionId : std::string("[REDACTED]"));
+                }
             }
 
-            s2s_log("Session ID:", pThis->m_sessionId);
-        });
+            callback(message);
+        }, atFront);
     }
 
     void S2SContext_internal::queueRequest(
@@ -280,52 +320,26 @@ namespace BrainCloud {
         packet["messages"] = messages;
 
         auto pThis = shared_from_this();
-        queueRequestPacket(packet, [pThis, callback](const std::string &dataStr) {
-            Json::Value data;
-            Json::Reader reader;
-            bool parsingSuccessful = reader.parse(dataStr.c_str(), data);
-            if (!parsingSuccessful) {
-                Json::Value json(Json::ValueType::objectValue);
-                json["status"] = 900;
-                json["message"] = "Failed to parse json";
-
-                if (callback) {
-                    std::string callback_message = toString(json);
-                    callback(callback_message);
-                }
-                return;
-            }
-
-            const auto &messageResponses = data["messageResponses"];
-            if (!messageResponses.isNull() &&
-                messageResponses.size() > 0 &&
-                messageResponses[0]["status"].isInt() &&
-                messageResponses[0]["status"].asInt() == 200) {
-                const auto &message = messageResponses[0];
-
-                if (callback) {
-                    std::string callback_message = toString(message);
-                    callback(callback_message);
-                }
-            } else {
-                Json::Value json(Json::ValueType::objectValue);
-                json["status"] = 900;
-                json["message"] = "Malformed json";
-
-                if (callback) {
-                    std::string callback_message = toString(json);
-                    callback(callback_message);
-                }
+        queueRequestPacket(packet, [callback](const std::string &dataStr) {
+            if (callback) {
+                callback(toString(responseFromBody(dataStr)));
             }
         });
     }
 
-    void S2SContext_internal::queueRequestPacket(const Json::Value &json, const S2SCallback &callback) {
+    // atFront is only for re-auth, called from the head request's response handler.
+    void S2SContext_internal::queueRequestPacket(const Json::Value &json, const S2SCallback &callback,
+                                                 bool atFront) {
         m_requestsMutex.lock();
-        m_requestQueue.push_back({json, callback});
-
-        if (m_requestQueue.size() == 1) {
+        if (atFront) {
+            m_requestQueue.insert(m_requestQueue.begin(), {json, callback});
             s2sRequest(json, callback);
+        } else {
+            m_requestQueue.push_back({json, callback});
+
+            if (m_requestQueue.size() == 1) {
+                s2sRequest(json, callback);
+            }
         }
 
         m_requestsMutex.unlock();
@@ -362,7 +376,8 @@ namespace BrainCloud {
     void S2SContext_internal::s2sRequest(
             const Json::Value &json, const S2SCallback &callback) {
         auto packet = json;
-        if (m_state == State::Authenticated) {
+        const bool sentWithSession = m_state == State::Authenticated;
+        if (sentWithSession) {
             packet["packetId"] = m_packetId++;
             packet["sessionId"] = m_sessionId;
         }
@@ -375,12 +390,23 @@ namespace BrainCloud {
         }
 
         auto pThis = shared_from_this();
+        const bool isAuth = isAuthPacket(json);
 
-        auto popAndDoNextRequest = [pThis, callback](const std::string &data) {
+        auto popAndDoNextRequest = [pThis, callback, isAuth, sentWithSession](const std::string &data) {
             if (!pThis) {
                 std::cerr << "pThis is null" << std::endl;
                 return;
             }
+
+            // Only a request that carried a session can have it expire; it stays at the head.
+            if (!isAuth && sentWithSession && isSessionExpired(data) &&
+                pThis->m_sessionExpiredRetries < MAX_SESSION_EXPIRED_RETRIES) {
+                pThis->m_sessionExpiredRetries++;
+                pThis->reauthenticateAndResend();
+                return;
+            }
+            if (!isAuth) pThis->m_sessionExpiredRetries = 0;
+
             pThis->popRequest();
             if (callback) {
                 callback(data);
@@ -437,6 +463,11 @@ namespace BrainCloud {
     void S2SContext_internal::curlSend(const std::string &postData,
                                        const S2SCallback &successCallback,
                                        const S2SCallback &errorCallback) {
+        if (m_transport) {
+            queueCallback({successCallback, m_transport(postData)});
+            return;
+        }
+
         auto pThis = shared_from_this();
         auto sendThread = std::thread(
                 [pThis, postData, successCallback, errorCallback] {
@@ -538,7 +569,8 @@ namespace BrainCloud {
     }
 
     void S2SContext_internal::onAuthenticateResult(const Json::Value &json,
-                                                   const S2SCallback &callback) {
+                                                   const S2SCallback &callback,
+                                                   bool callbackIsFirstQueued) {
         std::string callback_message = toString(json);
 
         if (json["status"].asInt() != 200) {
@@ -561,19 +593,39 @@ namespace BrainCloud {
             if (callback) {
                 callback(callback_message);
             }
-            for (size_t i = m_autoAuth ? 1 : 0 /* On Auto auth, we skip first request, it's the auth itself */;
+            // On auto-auth the callback is the first queued request's own, so skip it
+            for (size_t i = callbackIsFirstQueued ? 1 : 0;
                  i < requestQueueCopy.size(); i++) {
                 const auto &request = requestQueueCopy[i];
                 if (request.callback) {
                     request.callback(callback_message);
                 }
             }
-        } else if (!m_autoAuth) // If we are auto-auth, we don't callback for auth.
+        } else if (!callbackIsFirstQueued) // If we are auto-auth, we don't callback for auth.
         {
             if (callback) {
                 callback(callback_message);
             }
         }
+    }
+
+    void S2SContext_internal::reauthenticateAndResend() {
+        if (m_logEnabled) {
+            s2s_log("[S2S] Session expired, re-authenticating (attempt ", std::to_string(m_sessionExpiredRetries), ")");
+        }
+
+        stopHeartbeat();
+        m_sessionId.clear();
+        m_packetId = 0;
+        m_state = State::Disconnected;
+
+        // Auth goes in front of the expired request, which resends once auth pops
+        auto pThis = shared_from_this();
+        authenticateInternal([pThis](const Json::Value &data) {
+            // Failure fails the whole queue, so the expired request is done
+            if (data["status"].asInt() != 200) pThis->m_sessionExpiredRetries = 0;
+            pThis->onAuthenticateResult(data, nullptr, false);
+        }, true);
     }
 
     void S2SContext_internal::authenticate(const S2SCallback &callback) {
@@ -584,7 +636,7 @@ namespace BrainCloud {
 
         auto pThis = shared_from_this();
         authenticateInternal([pThis, callback](const Json::Value &data) {
-            pThis->onAuthenticateResult(data, callback);
+            pThis->onAuthenticateResult(data, callback, pThis->m_autoAuth);
         });
     }
 
@@ -626,7 +678,7 @@ namespace BrainCloud {
         if (m_state == State::Disconnected && m_autoAuth) {
             auto pThis = shared_from_this();
             authenticateInternal([pThis, callback](const Json::Value &data) {
-                pThis->onAuthenticateResult(data, callback);
+                pThis->onAuthenticateResult(data, callback, pThis->m_autoAuth);
             });
         }
 
@@ -679,8 +731,8 @@ namespace BrainCloud {
         m_globalFileV3->disconnect();
 
         m_state = State::Disconnected;
-        int m_packetId = 0; // Super important!
-        std::string m_sessionId = "";
+        m_packetId = 0; // Super important!
+        m_sessionId.clear();
     }
 
     void S2SContext_internal::queueCallback(const Callback &callback) {
@@ -776,5 +828,17 @@ namespace BrainCloud {
     void logToFile(const std::string& path)
     {
         g_logFilePath = path;
+    }
+
+    namespace S2STestHooks {
+        void setTransport(const S2SContextRef &context, const Transport &transport) {
+            auto pInternal = std::dynamic_pointer_cast<S2SContext_internal>(context);
+            if (pInternal) pInternal->m_transport = transport;
+        }
+
+        void setSessionId(const S2SContextRef &context, const std::string &sessionId) {
+            auto pInternal = std::dynamic_pointer_cast<S2SContext_internal>(context);
+            if (pInternal) pInternal->setSessionId(sessionId);
+        }
     }
 }

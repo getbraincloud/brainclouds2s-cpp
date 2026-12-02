@@ -110,6 +110,9 @@ namespace BrainCloud {
 		// Find the currently running test and set section name
 		for (auto& t : m_tests) {
 			if (t.status == "running") {
+				// Catch2 reports the test case itself as the outermost section; rows are its children
+				if (sectionInfo.name == t.name) break;
+
 				SectionResult section;
 				section.name = sectionInfo.name;
 				section.line = sectionInfo.lineInfo.line;
