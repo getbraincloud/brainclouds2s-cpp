@@ -61,3 +61,5 @@ cmake-*/
 ids.txt
 
 *.*_tests
+# bccm test output
+test-results.xml
