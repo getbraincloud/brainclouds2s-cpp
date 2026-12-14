@@ -17,6 +17,14 @@
 #error "brainCloudS2S requires libwebsockets 4.3.0 or later"
 #endif
 
+// With BC_USE_OPENSSL (BC_MBEDTLS_OFF), DefaultWebSocket.cpp hands the
+// SSL_CTX that libwebsockets gives LWS_CALLBACK_OPENSSL_LOAD_EXTRA_CLIENT_VERIFY_CERTS
+// to OpenSSL's X509_STORE functions. A libwebsockets built on mbedTLS passes
+// its own wrapper there instead, which would fail at run time.
+#if defined(BC_MBEDTLS_OFF) && defined(LWS_WITH_MBEDTLS)
+#error "brainCloudS2S built with BC_USE_OPENSSL needs a libwebsockets built with OpenSSL, not mbedTLS"
+#endif
+
 #if defined(BC_MBEDTLS_OFF)
 #include <openssl/x509.h>
 #endif

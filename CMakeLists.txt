@@ -252,7 +252,7 @@ target_link_libraries(brainCloudS2S PUBLIC ${libs} CURL::libcurl)
 
 # Allow parent project to override the CA certs path
 if(NOT DEFINED CACERTS_FILE_PATH)
-    set(CACERTS_FILE_PATH "${CMAKE_SOURCE_DIR}/resources/cacerts.pem")
+    set(CACERTS_FILE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/cacerts.pem")
 endif()
 target_compile_definitions(brainCloudS2S PRIVATE CACERTS_FILE_PATH="${CACERTS_FILE_PATH}")
 

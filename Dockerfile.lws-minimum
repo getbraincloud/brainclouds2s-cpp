@@ -3,6 +3,12 @@
 # The installed libwebsockets uses OpenSSL (its default) and provides both its
 # static ("websockets") and shared ("websockets_shared") targets.
 #
+# Steps 1, 3, 4 and 5 build the lib in its default TLS mode (mbedTLS) against
+# that OpenSSL libwebsockets. The lib's own code doesn't call mbedTLS, so this
+# works, but it isn't a matched setup: it's what a project with its own
+# OpenSSL libwebsockets (such as the brainCloud Relay Server) gets today.
+# Steps 2 and 6 build the matched setup, BC_USE_OPENSSL=ON.
+#
 # 1. The lib and its unit tests, BCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON
 # 2. The same, with BC_USE_OPENSSL=ON
 # 3. The same as 1, with BCS2S_LIBWEBSOCKETS_TARGET=websockets_shared

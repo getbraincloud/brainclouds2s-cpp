@@ -79,7 +79,7 @@ The library always builds with libwebsockets (it is used for RTT) and needs **4.
 2. **An installed copy.** Configure with `-DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON` to find an installed libwebsockets with `find_package`. The same target choice applies, and `BCS2S_LIBWEBSOCKETS_TARGET` can pick the installed shared target.
 3. **Downloaded (default).** Otherwise the library downloads libwebsockets v4.3.3 and builds it.
 
-An older libwebsockets fails the build with `brainCloudS2S requires libwebsockets 4.3.0 or later`. 4.3.0 is the oldest version the library is built and tested against, rather than the first version with the libwebsockets functions it uses.
+An older libwebsockets fails the build with `brainCloudS2S requires libwebsockets 4.3.0 or later`. 4.3.0 is the oldest version the library is built and tested against, rather than the first version with the libwebsockets functions it uses. If you build the library with `BC_USE_OPENSSL=ON`, the libwebsockets it uses must be built with OpenSSL, not mbedTLS; otherwise the build fails with an error saying so.
 
 `Dockerfile.lws-minimum` builds the library and its unit tests against an installed libwebsockets 4.3.0 (with and without `BC_USE_OPENSSL`), and builds `tests/consumer`, a small project that provides its own libwebsockets as in option 1, linking both the static and the shared target.
 
