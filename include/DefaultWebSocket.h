@@ -10,6 +10,13 @@
 
 #include <libwebsockets.h>
 
+// The project using this lib may provide its own libwebsockets (see
+// CMakeLists.txt), so check it's one we support. The version number is
+// major * 1000000 + minor * 1000 + patch: 4003000 is 4.3.0.
+#if !defined(LWS_LIBRARY_VERSION_NUMBER) || (LWS_LIBRARY_VERSION_NUMBER < 4003000)
+#error "brainCloudS2S requires libwebsockets 4.3.0 or later"
+#endif
+
 #if defined(BC_MBEDTLS_OFF)
 #include <openssl/x509.h>
 #endif

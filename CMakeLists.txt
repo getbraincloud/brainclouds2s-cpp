@@ -32,6 +32,16 @@ endif()
 
 set(USE_LIBWEBSOCKETS 1)
 
+# libwebsockets: if the parent project already defines a libwebsockets target
+# ("websockets" or "websockets_shared"), the lib uses it. Otherwise it
+# downloads and builds libwebsockets, unless this option is on, in which case
+# it uses an installed libwebsockets (found with find_package).
+option(BCS2S_USE_SYSTEM_LIBWEBSOCKETS "Use an installed libwebsockets instead of downloading one" OFF)
+# Which libwebsockets target to link when the parent project or an install
+# provides it. Empty picks "websockets" (static), then "websockets_shared".
+# Set it if your project links websockets_shared and both targets exist.
+set(BCS2S_LIBWEBSOCKETS_TARGET "" CACHE STRING "libwebsockets target to link: websockets or websockets_shared (empty picks one)")
+
 if(BC_USE_OPENSSL)
     message("brainCloudS2S Building with OpenSSL TLS")
     add_definitions(-DBC_MBEDTLS_OFF)
@@ -142,13 +152,60 @@ if (USE_LIBWEBSOCKETS)
     option(LWS_WITHOUT_EXTENSIONS "" ON)
     option(LWS_WITH_TLS "" ON)
 
-    FetchContent_Declare(
-        libwebsockets
-        GIT_REPOSITORY https://github.com/warmcat/libwebsockets.git
-        GIT_TAG        v4.3.3
-        GIT_SHALLOW    TRUE
-    )
-    FetchContent_MakeAvailable(libwebsockets)
+    # Use the project's libwebsockets when it provides one, so a program that
+    # also uses libwebsockets links a single copy. The minimum supported
+    # version is checked at compile time in DefaultWebSocket.h.
+    #
+    # libwebsockets names its static library target "websockets" and its
+    # shared one "websockets_shared", and an install may have either or both.
+    # Sets BCS2S_LWS_TARGET to the one to link, or to "" if none exists yet:
+    # BCS2S_LIBWEBSOCKETS_TARGET if set, otherwise "websockets", otherwise
+    # "websockets_shared".
+    function(bcs2s_pick_lws_target)
+        if (BCS2S_LIBWEBSOCKETS_TARGET)
+            if (TARGET ${BCS2S_LIBWEBSOCKETS_TARGET})
+                set(BCS2S_LWS_TARGET ${BCS2S_LIBWEBSOCKETS_TARGET} PARENT_SCOPE)
+            else()
+                set(BCS2S_LWS_TARGET "" PARENT_SCOPE)
+            endif()
+        elseif (TARGET websockets)
+            set(BCS2S_LWS_TARGET websockets PARENT_SCOPE)
+            if (TARGET websockets_shared)
+                message("brainCloudS2S Both 'websockets' and 'websockets_shared' exist; using 'websockets'. If your project links 'websockets_shared', set BCS2S_LIBWEBSOCKETS_TARGET=websockets_shared so the program has one libwebsockets.")
+            endif()
+        elseif (TARGET websockets_shared)
+            set(BCS2S_LWS_TARGET websockets_shared PARENT_SCOPE)
+        else()
+            set(BCS2S_LWS_TARGET "" PARENT_SCOPE)
+        endif()
+    endfunction()
+
+    bcs2s_pick_lws_target()
+    if (BCS2S_LWS_TARGET)
+        message("brainCloudS2S Using the libwebsockets target '${BCS2S_LWS_TARGET}' provided by the parent project")
+    elseif (BCS2S_USE_SYSTEM_LIBWEBSOCKETS)
+        find_package(libwebsockets CONFIG REQUIRED)
+        bcs2s_pick_lws_target()
+        if (NOT BCS2S_LWS_TARGET)
+            if (BCS2S_LIBWEBSOCKETS_TARGET)
+                message(FATAL_ERROR "brainCloudS2S BCS2S_LIBWEBSOCKETS_TARGET is '${BCS2S_LIBWEBSOCKETS_TARGET}', but the libwebsockets found in ${libwebsockets_DIR} doesn't define it")
+            endif()
+            message(FATAL_ERROR "brainCloudS2S found libwebsockets in ${libwebsockets_DIR}, but it defines neither a 'websockets' nor a 'websockets_shared' target")
+        endif()
+        message("brainCloudS2S Using installed libwebsockets ${libwebsockets_VERSION} (target '${BCS2S_LWS_TARGET}') from ${libwebsockets_DIR}")
+    else()
+        if (BCS2S_LIBWEBSOCKETS_TARGET)
+            message(FATAL_ERROR "brainCloudS2S BCS2S_LIBWEBSOCKETS_TARGET is '${BCS2S_LIBWEBSOCKETS_TARGET}', but no such target exists. Set it only when your project provides that target before adding this lib, or together with BCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON.")
+        endif()
+        FetchContent_Declare(
+            libwebsockets
+            GIT_REPOSITORY https://github.com/warmcat/libwebsockets.git
+            GIT_TAG        v4.3.3
+            GIT_SHALLOW    TRUE
+        )
+        FetchContent_MakeAvailable(libwebsockets)
+        set(BCS2S_LWS_TARGET websockets)
+    endif()
 
 endif()
 
@@ -203,7 +260,7 @@ target_compile_definitions(brainCloudS2S PRIVATE CACERTS_FILE_PATH="${CACERTS_FI
 if (WIN32)
     find_package(PThreads4W CONFIG REQUIRED)
     target_link_libraries(brainCloudS2S PRIVATE PThreads4W::PThreads4W)
-	target_link_libraries(brainCloudS2S PRIVATE websockets)
+	target_link_libraries(brainCloudS2S PRIVATE ${BCS2S_LWS_TARGET})
 	
 	# Compile flags
 	target_compile_options(brainCloudS2S PRIVATE
@@ -211,7 +268,7 @@ if (WIN32)
             )
 elseif(UNIX)
 	
-	target_link_libraries(brainCloudS2S PRIVATE websockets)
+	target_link_libraries(brainCloudS2S PRIVATE ${BCS2S_LWS_TARGET})
 	
 	find_package(Threads REQUIRED)
     target_link_libraries(brainCloudS2S PUBLIC ${CMAKE_THREAD_LIBS_INIT})

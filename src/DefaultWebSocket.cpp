@@ -29,20 +29,6 @@ namespace BrainCloud
         { NULL, NULL, 0, 0 } /* terminator */
     };
 
-    static const struct lws_extension exts[] = {
-        {
-            "permessage-deflate",
-            lws_extension_callback_pm_deflate,
-            "permessage-deflate; client_no_context_takeover"
-        },
-        {
-            "deflate-frame",
-            lws_extension_callback_pm_deflate,
-            "deflate_frame"
-        },
-        { NULL, NULL, NULL /* terminator */ }
-    };
-
     void lwsLogCb(int level, const char* line) {
         std::string msg(line);
         // Remove LWS timestamp because we have our own
@@ -129,7 +115,6 @@ namespace BrainCloud
             info.protocols = protocols;
             info.gid = -1;
             info.uid = -1;
-            //info.extensions = exts;
             info.options = LWS_SERVER_OPTION_VALIDATE_UTF8;
             info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 
@@ -139,7 +124,7 @@ namespace BrainCloud
 
             lws_set_log_level(LLL_ERR | LLL_WARN | LLL_NOTICE, lwsLogCb);
 
-            #if(LWS_LIBRARY_VERSION_MAJOR >= 4) && !defined(BC_SSL_ALLOW_SELFSIGNED)
+            #if !defined(BC_SSL_ALLOW_SELFSIGNED)
                 info.ssl_ca_filepath = CACERTS_FILE_PATH;
             #endif
 
