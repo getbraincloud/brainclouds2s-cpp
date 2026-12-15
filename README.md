@@ -77,11 +77,20 @@ The library always builds with libwebsockets (it is used for RTT) and needs **4.
 
 1. **Your project provides it.** If your project already has a libwebsockets target **before** it calls `add_subdirectory(brainclouds2s-cpp)`, for example from `find_package(libwebsockets CONFIG REQUIRED)`, the library uses that one. Do this if your program uses libwebsockets itself, so it links only one copy. libwebsockets names its static library target `websockets` and its shared one `websockets_shared`; the library uses `websockets` if it exists, otherwise `websockets_shared`. If your project links `websockets_shared` and both exist, set `-DBCS2S_LIBWEBSOCKETS_TARGET=websockets_shared`.
 2. **An installed copy.** Configure with `-DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON` to find an installed libwebsockets with `find_package`. The same target choice applies, and `BCS2S_LIBWEBSOCKETS_TARGET` can pick the installed shared target.
-3. **Downloaded (default).** Otherwise the library downloads libwebsockets v4.3.3 and builds it.
+3. **Downloaded (default).** Otherwise the library downloads libwebsockets v4.3.3 and builds it with OpenSSL.
 
-An older libwebsockets fails the build with `brainCloudS2S requires libwebsockets 4.3.0 or later`. 4.3.0 is the oldest version the library is built and tested against, rather than the first version with the libwebsockets functions it uses. If you build the library with `BC_USE_OPENSSL=ON`, the libwebsockets it uses must be built with OpenSSL, not mbedTLS; otherwise the build fails with an error saying so.
+An older libwebsockets fails the build with `brainCloudS2S requires libwebsockets 4.3.0 or later`. 4.3.0 is the oldest version the library is built and tested against, rather than the first version with the libwebsockets functions it uses. A libwebsockets your project provides can use either OpenSSL or mbedTLS; the library doesn't call the TLS library itself.
 
-`Dockerfile.lws-minimum` builds the library and its unit tests against an installed libwebsockets 4.3.0 (with and without `BC_USE_OPENSSL`), and builds `tests/consumer`, a small project that provides its own libwebsockets as in option 1, linking both the static and the shared target.
+`Dockerfile.lws-minimum` builds the library and its unit tests against an installed libwebsockets 4.3.0, and builds `tests/consumer`, a small project that provides its own libwebsockets as in option 1, linking both the static and the shared target, with an OpenSSL and an mbedTLS libwebsockets.
+
+### TLS and certificates
+
+HTTP requests go through libcurl and RTT through libwebsockets. Both verify the server's certificate.
+
+- **OpenSSL** is needed to build the downloaded libwebsockets. On Windows and macOS, vcpkg installs it from `vcpkg.json`. On Linux, install the development package, for example `libssl-dev` on Debian and Ubuntu.
+- **CA certificates** come from the system: the Windows and macOS certificate stores, and the `ca-certificates` package on Linux. If curl finds no CA certificates, as in a container image without `ca-certificates`, the library uses the bundled `resources/cacerts.pem`, and RTT also adds that file to the system certificates. Its path is compiled in, so it is only found on the machine that built the library; set `CACERTS_FILE_PATH` to use a file at another location. In a container, install `ca-certificates`.
+- Configuring with `-DSSL_ALLOW_SELFSIGNED=1` turns off certificate verification for HTTP and RTT, for testing against a server with a self-signed certificate. Don't ship a build made with it.
+- The bundled mbedTLS and the `BC_USE_OPENSSL` option have been removed. `BC_USE_OPENSSL` is ignored with a warning.
 
 ## How to use in your code:
 ```

@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <limits>
+#include <memory>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -150,6 +151,10 @@ namespace BrainCloud {
 
         void disconnect();
 
+        // Disconnects and calls back every queued request with response, after first.
+        void disconnectAndFailQueued(const std::string &response, const S2SCallback &first = nullptr,
+                                     bool skipFirstQueued = false);
+
         void sendHeartbeat();
 
         void processCallbacks();
@@ -185,6 +190,7 @@ namespace BrainCloud {
 
         std::mutex m_requestsMutex;
         std::vector <Request> m_requestQueue;
+        bool m_requestInFlight = false; // the queue's head was sent and has no response yet
 
 
 
@@ -330,19 +336,21 @@ namespace BrainCloud {
     // atFront is only for re-auth, called from the head request's response handler.
     void S2SContext_internal::queueRequestPacket(const Json::Value &json, const S2SCallback &callback,
                                                  bool atFront) {
-        m_requestsMutex.lock();
+        std::unique_lock <std::mutex> lock(m_requestsMutex);
         if (atFront) {
             m_requestQueue.insert(m_requestQueue.begin(), {json, callback});
+            m_requestInFlight = true;
             s2sRequest(json, callback);
         } else {
             m_requestQueue.push_back({json, callback});
 
-            if (m_requestQueue.size() == 1) {
-                s2sRequest(json, callback);
+            // Sends the head, which isn't this request when a response handler queues it.
+            if (!m_requestInFlight) {
+                Request head = m_requestQueue.front();
+                m_requestInFlight = true;
+                s2sRequest(head.json, head.callback);
             }
         }
-
-        m_requestsMutex.unlock();
     }
 
     void S2SContext_internal::popRequest() {
@@ -363,7 +371,10 @@ namespace BrainCloud {
                 }
                 return;
             }
+            // A response handler already sent it
+            if (m_requestInFlight) return;
             request = m_requestQueue.front();
+            m_requestInFlight = true;
         }
 
         if (m_logEnabled) {
@@ -396,6 +407,10 @@ namespace BrainCloud {
             if (!pThis) {
                 std::cerr << "pThis is null" << std::endl;
                 return;
+            }
+            {
+                std::unique_lock <std::mutex> lock(pThis->m_requestsMutex);
+                pThis->m_requestInFlight = false;
             }
 
             // Only a request that carried a session can have it expire; it stays at the head.
@@ -512,8 +527,7 @@ namespace BrainCloud {
                     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result);
                     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeData);
 
-                    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, (long) 0);
-                    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, (long) 0);
+                    s2sCurlSetTls(curl);
 
                     // Timeouts: fail fast on hung connections rather than blocking forever
                     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -574,33 +588,8 @@ namespace BrainCloud {
         std::string callback_message = toString(json);
 
         if (json["status"].asInt() != 200) {
-            // Create a copy of our previous requests, we will callback
-            // then all on failed auth. The reasons are:
-            // 1. disconnect() clears the queue
-            // 2. A callback might create new requests and cause side
-            //    effects so it's better to be in a clean state.
-            decltype(m_requestQueue) requestQueueCopy;
-            {
-                m_requestsMutex.lock();
-                requestQueueCopy = m_requestQueue;
-                m_requestsMutex.unlock();
-            }
-
-            // Disconnect (Clear internal queued requests)
-            disconnect();
-
-            // Callback to everyone that were queued
-            if (callback) {
-                callback(callback_message);
-            }
             // On auto-auth the callback is the first queued request's own, so skip it
-            for (size_t i = callbackIsFirstQueued ? 1 : 0;
-                 i < requestQueueCopy.size(); i++) {
-                const auto &request = requestQueueCopy[i];
-                if (request.callback) {
-                    request.callback(callback_message);
-                }
-            }
+            disconnectAndFailQueued(callback_message, callback, callbackIsFirstQueued);
         } else if (!callbackIsFirstQueued) // If we are auto-auth, we don't callback for auth.
         {
             if (callback) {
@@ -640,29 +629,35 @@ namespace BrainCloud {
         });
     }
 
-    std::string S2SContext_internal::authenticateSync() {
-        std::string ret;
+    // Shared with the callback, so a response that arrives after the timeout has somewhere to go.
+    struct SyncResult {
+        std::string result;
         bool processed = false;
+    };
 
-        authenticate([&](const std::string &result) {
-            ret = result;
-            processed = true;
-        });
-
-        // Timeout after 60sec. This call shouldn't be that long
+    // Runs callbacks until the call completes, for up to 60 seconds.
+    static std::string waitForSync(S2SContext_internal &context,
+                                   const std::shared_ptr<SyncResult> &sync,
+                                   const char *timeoutJson) {
         auto startTime = std::chrono::steady_clock::now();
-        while (!processed &&
+        while (!sync->processed &&
                std::chrono::steady_clock::now() <
                startTime + std::chrono::seconds(60)) {
-            runCallbacks();
+            context.runCallbacks();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
-        if (!processed) {
-            ret = "{\"status\":900,\"message\":\"Authenticate timeout\"}";
-        }
+        return sync->processed ? sync->result : std::string(timeoutJson);
+    }
 
-        return std::move(ret);
+    std::string S2SContext_internal::authenticateSync() {
+        auto sync = std::make_shared<SyncResult>();
+        authenticate([sync](const std::string &result) {
+            sync->result = result;
+            sync->processed = true;
+        });
+
+        return waitForSync(*this, sync, "{\"status\":900,\"message\":\"Authenticate timeout\"}");
     }
 
 
@@ -688,28 +683,13 @@ namespace BrainCloud {
     }
 
     std::string S2SContext_internal::requestSync(const std::string &json) {
-        std::string ret;
-        bool processed = false;
-
-        request(json, [&](const std::string &result) {
-            ret = result;
-            processed = true;
+        auto sync = std::make_shared<SyncResult>();
+        request(json, [sync](const std::string &result) {
+            sync->result = result;
+            sync->processed = true;
         });
 
-        // Timeout after 60sec. This call shouldn't be that long
-        auto startTime = std::chrono::steady_clock::now();
-        while (!processed &&
-               std::chrono::steady_clock::now() <
-               startTime + std::chrono::seconds(60)) {
-            runCallbacks();
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-
-        if (!processed) {
-            ret = "{\"status\":900,\"message\":\"Request timeout\"}";
-        }
-
-        return std::move(ret);
+        return waitForSync(*this, sync, "{\"status\":900,\"message\":\"Request timeout\"}");
     }
 
     void S2SContext_internal::startHeartbeat() {
@@ -735,6 +715,28 @@ namespace BrainCloud {
         m_sessionId.clear();
     }
 
+    void S2SContext_internal::disconnectAndFailQueued(const std::string &response,
+                                                      const S2SCallback &first,
+                                                      bool skipFirstQueued) {
+        // Take the queue before disconnect() clears it; the callbacks may queue new requests.
+        decltype(m_requestQueue) dropped;
+        {
+            std::unique_lock <std::mutex> lock(m_requestsMutex);
+            dropped.swap(m_requestQueue);
+        }
+
+        disconnect();
+
+        if (first) {
+            first(response);
+        }
+        for (size_t i = skipFirstQueued ? 1 : 0; i < dropped.size(); i++) {
+            if (dropped[i].callback) {
+                dropped[i].callback(response);
+            }
+        }
+    }
+
     void S2SContext_internal::queueCallback(const Callback &callback) {
         std::unique_lock <std::mutex> lock(m_callbacksMutex);
         if (m_logEnabled) {
@@ -758,7 +760,8 @@ namespace BrainCloud {
             if (!parsingSuccessful ||
                 data.isNull() ||
                 data["status"].asInt() != 200) {
-                pThis->disconnect();
+                pThis->disconnectAndFailQueued(
+                        "{\"status\":900,\"message\":\"Heartbeat failed, S2S disconnected\"}");
                 return;
             }
         });

@@ -3,6 +3,7 @@
   "name": "bc-cpp-s2s",
   "dependencies": [
     { "name": "curl", "version>=": "8.8.0", "platform": "windows" },
+    { "name": "openssl", "platform": "windows | osx" },
     { "name": "pthreads", "version>=": "3.0.0#14", "platform": "windows" }
   ]
 }

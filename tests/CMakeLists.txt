@@ -26,9 +26,6 @@ add_executable(testbcs2s ${BC_INCS} ${INCS} ${SOURCES})
 
 # Link against brainCloudS2S and its dependencies
 target_link_libraries(testbcs2s PRIVATE brainCloudS2S CURL::libcurl)
-if (NOT BC_USE_OPENSSL)
-    target_link_libraries(testbcs2s PRIVATE mbedtls mbedx509 mbedcrypto)
-endif()
 if (WIN32)
     find_package(PThreads4W CONFIG REQUIRED)
     target_link_libraries(testbcs2s PRIVATE PThreads4W::PThreads4W)

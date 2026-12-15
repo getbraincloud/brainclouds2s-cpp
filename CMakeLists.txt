@@ -24,10 +24,10 @@ endif()
 #=============================================================================
 
 if (SSL_ALLOW_SELFSIGNED)
-    message("brainCloudS2S Skipping certificate verification in RTT")
+    message("brainCloudS2S Skipping certificate verification for HTTP and RTT")
     add_definitions(-DBC_SSL_ALLOW_SELFSIGNED)
-    else()
-    message("brainCloudS2S Building with certificates for RTT")
+else()
+    message("brainCloudS2S Verifying certificates for HTTP and RTT")
 endif()
 
 set(USE_LIBWEBSOCKETS 1)
@@ -42,11 +42,8 @@ option(BCS2S_USE_SYSTEM_LIBWEBSOCKETS "Use an installed libwebsockets instead of
 # Set it if your project links websockets_shared and both targets exist.
 set(BCS2S_LIBWEBSOCKETS_TARGET "" CACHE STRING "libwebsockets target to link: websockets or websockets_shared (empty picks one)")
 
-if(BC_USE_OPENSSL)
-    message("brainCloudS2S Building with OpenSSL TLS")
-    add_definitions(-DBC_MBEDTLS_OFF)
-else()
-    message("brainCloudS2S Building with MbedTLS TLS")
+if (DEFINED BC_USE_OPENSSL)
+    message(WARNING "brainCloudS2S BC_USE_OPENSSL no longer has any effect: a downloaded libwebsockets always uses OpenSSL, and a provided one keeps its own TLS library.")
 endif()
 
 #=============================================================================
@@ -93,47 +90,7 @@ list(APPEND includes PUBLIC "lib/jsoncpp-1.0.0")
 #=============================================================================
 find_package(CURL REQUIRED)
 
-# android uses openssl instead of tls (pre-built libwebsockets.a is linked above)
 if (USE_LIBWEBSOCKETS)
-    # TLS
-    option(ENABLE_TESTING "" OFF)
-    option(ENABLE_PROGRAMS "" OFF)
-	if (BC_USE_OPENSSL)
-
-		set(OPENSSL_USE_STATIC_LIBS TRUE)
-		find_package(OpenSSL REQUIRED)
-		set(OPENSSL_FOUND 1)
-		set(BC_OPENSSL_INCLUDE_DIRS "${OPENSSL_INCLUDE_DIR}")
-		set(OPENSSL_INCLUDE_DIRS "${OPENSSL_INCLUDE_DIR}")
-		include_directories("${BC_OPENSSL_INCLUDE_DIRS}")
-		option(LWS_SSL_CLIENT_USE_OS_CA_CERTS "SSL support should make use of the OS-installed CA root certs" ON)
-
-        option(LWS_WITH_SSL "Include SSL support (defaults to OpenSSL)" ON)
-
-	else()
-		# TLS
-		option(ENABLE_TESTING "" OFF)
-		option(ENABLE_PROGRAMS "" OFF)
-
-        # mbedtls-2.28 (SHA1 is 1963d67e)
-        set(BC_MBEDTLS_DIR lib/mbedtls)
-
-		add_subdirectory("${BC_MBEDTLS_DIR}")
-
-		list(APPEND libs PUBLIC mbedtls mbedx509 mbedcrypto)
-		list(APPEND includes
-				PUBLIC ${BC_MBEDTLS_DIR}/include/)
-		option(LWS_WITH_MBEDTLS "" ON)
-		set(LWS_MBEDTLS_INCLUDE_DIRS "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${BC_MBEDTLS_DIR}/include>")
-        if(WIN32)
-            set(LWS_MBEDTLS_LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/${BC_MBEDTLS_DIR}/library/${CMAKE_BUILD_TYPE}/mbedtls.lib;${CMAKE_CURRENT_BINARY_DIR}/${BC_MBEDTLS_DIR}/library/${CMAKE_BUILD_TYPE}/mbedcrypto.lib;${CMAKE_CURRENT_BINARY_DIR}/${BC_MBEDTLS_DIR}/library/${CMAKE_BUILD_TYPE}/mbedx509.lib")
-        elseif(XCODE)
-            set(LWS_MBEDTLS_LIBRARIES "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/$CONFIGURATION$EFFECTIVE_PLATFORM_NAME/libmbedtls.a;$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/$CONFIGURATION$EFFECTIVE_PLATFORM_NAME/libmbedcrypto.a;$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/$CONFIGURATION$EFFECTIVE_PLATFORM_NAME/libmbedx509.a")
-        else()
-            set(LWS_MBEDTLS_LIBRARIES "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/libmbedtls.a;$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/libmbedcrypto.a;$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>/${BC_MBEDTLS_DIR}/library/libmbedx509.a")
-        endif()
-	endif()
-
     # LibWebSockets
     option(LWS_WITHOUT_SERVER
             "Don't build the server part of the library" ON)
@@ -197,6 +154,12 @@ if (USE_LIBWEBSOCKETS)
         if (BCS2S_LIBWEBSOCKETS_TARGET)
             message(FATAL_ERROR "brainCloudS2S BCS2S_LIBWEBSOCKETS_TARGET is '${BCS2S_LIBWEBSOCKETS_TARGET}', but no such target exists. Set it only when your project provides that target before adding this lib, or together with BCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON.")
         endif()
+        # The downloaded libwebsockets uses OpenSSL. FORCE overrides an mbedTLS
+        # setting cached by an older version of this lib.
+        find_package(OpenSSL REQUIRED)
+        set(LWS_WITH_SSL ON CACHE BOOL "" FORCE)
+        set(LWS_WITH_MBEDTLS OFF CACHE BOOL "" FORCE)
+        option(LWS_SSL_CLIENT_USE_OS_CA_CERTS "" ON)
         FetchContent_Declare(
             libwebsockets
             GIT_REPOSITORY https://github.com/warmcat/libwebsockets.git
@@ -205,6 +168,22 @@ if (USE_LIBWEBSOCKETS)
         )
         FetchContent_MakeAvailable(libwebsockets)
         set(BCS2S_LWS_TARGET websockets)
+
+        # libwebsockets exports OpenSSL's include folder, which vcpkg installs inside the
+        # build folder, and CMake rejects exported paths there unless they're build-only.
+        get_target_property(BCS2S_LWS_INCLUDES websockets INTERFACE_INCLUDE_DIRECTORIES)
+        if (BCS2S_LWS_INCLUDES)
+            set(BCS2S_LWS_FIXED_INCLUDES "")
+            foreach(BCS2S_INC IN LISTS BCS2S_LWS_INCLUDES)
+                string(FIND "${BCS2S_INC}" "${CMAKE_BINARY_DIR}/" BCS2S_POS)
+                if (BCS2S_POS EQUAL 0)
+                    list(APPEND BCS2S_LWS_FIXED_INCLUDES "$<BUILD_INTERFACE:${BCS2S_INC}>")
+                else()
+                    list(APPEND BCS2S_LWS_FIXED_INCLUDES "${BCS2S_INC}")
+                endif()
+            endforeach()
+            set_target_properties(websockets PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${BCS2S_LWS_FIXED_INCLUDES}")
+        endif()
     endif()
 
 endif()
@@ -236,7 +215,7 @@ add_library(brainCloudS2S STATIC
         src/ServiceName.cpp
         src/ServiceOperation.cpp
         src/TimeUtil.cpp
-        
+
         ${OS_SPECIFIC_INCS}
         ${OS_SPECIFIC_SRCS}
         ${JSONCPP_INCS_FILES}

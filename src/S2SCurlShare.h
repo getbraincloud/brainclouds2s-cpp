@@ -3,6 +3,8 @@
 
 #include <curl/curl.h>
 #include <mutex>
+#include <string>
+#include <sys/stat.h>
 #ifndef _WIN32
 #include <csignal>
 #endif
@@ -52,5 +54,53 @@ namespace BrainCloud
             return handle;
         }();
         return share;
+    }
+
+    namespace detail
+    {
+        inline bool s2sPathExists(const char* path)
+        {
+            struct stat info;
+            return path != nullptr && path[0] != '\0' && stat(path, &info) == 0;
+        }
+
+        // The bundled CA file, used only when curl has no CA certificates of its own,
+        // such as in a Linux image without the ca-certificates package.
+        inline const char* s2sFallbackCaFile()
+        {
+#if defined(_WIN32) || defined(__APPLE__) || !defined(CACERTS_FILE_PATH)
+            return nullptr;
+#else
+            static const std::string file = []() -> std::string
+            {
+#if LIBCURL_VERSION_NUM >= 0x074600
+                curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
+                if (info->age >= CURLVERSION_SEVENTH &&
+                    (s2sPathExists(info->cainfo) || s2sPathExists(info->capath)))
+                    return std::string();
+#endif
+                return s2sPathExists(CACERTS_FILE_PATH) ? std::string(CACERTS_FILE_PATH) : std::string();
+            }();
+            return file.empty() ? nullptr : file.c_str();
+#endif
+        }
+    }
+
+    // Verifies the server certificate against the system's CA certificates.
+    inline void s2sCurlSetTls(CURL* curl)
+    {
+#if defined(BC_SSL_ALLOW_SELFSIGNED)
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+#else
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#if defined(_WIN32) && LIBCURL_VERSION_NUM >= 0x074700
+        // Makes an OpenSSL build of curl use the Windows certificate store, as Schannel does.
+        curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+#endif
+        if (const char* caFile = detail::s2sFallbackCaFile())
+            curl_easy_setopt(curl, CURLOPT_CAINFO, caFile);
+#endif
     }
 }

@@ -17,18 +17,6 @@
 #error "brainCloudS2S requires libwebsockets 4.3.0 or later"
 #endif
 
-// With BC_USE_OPENSSL (BC_MBEDTLS_OFF), DefaultWebSocket.cpp hands the
-// SSL_CTX that libwebsockets gives LWS_CALLBACK_OPENSSL_LOAD_EXTRA_CLIENT_VERIFY_CERTS
-// to OpenSSL's X509_STORE functions. A libwebsockets built on mbedTLS passes
-// its own wrapper there instead, which would fail at run time.
-#if defined(BC_MBEDTLS_OFF) && defined(LWS_WITH_MBEDTLS)
-#error "brainCloudS2S built with BC_USE_OPENSSL needs a libwebsockets built with OpenSSL, not mbedTLS"
-#endif
-
-#if defined(BC_MBEDTLS_OFF)
-#include <openssl/x509.h>
-#endif
-
 #include <atomic>
 #include <condition_variable>
 #include <map>
@@ -55,19 +43,12 @@ namespace BrainCloud
         virtual std::string recv();
 
         virtual void close();
-#if defined(BC_MBEDTLS_OFF) && !defined(BC_SSL_ALLOW_SELFSIGNED)
-        void addExtraRootCerts(SSL_CTX *);
-        void addCertString(std::string certString, SSL_CTX *ssl_ctx);
-#endif
     protected:
         friend class IWebSocket;
 
         DefaultWebSocket(const std::string& address, int port, const std::map<std::string, std::string>& headers);
 
     private:
-#if !defined(BC_SSL_ALLOW_SELFSIGNED)
-        void InitializeSSLCertificates() const;
-#endif
         void onClose();
         void onError(const char* msg);
         void onConnect();

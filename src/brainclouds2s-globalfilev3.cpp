@@ -367,8 +367,7 @@ namespace BrainCloud
             curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, gfv3WriteData);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result);
-            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+            s2sCurlSetTls(curl);
             curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
 
             CURLcode rc = curl_easy_perform(curl);
