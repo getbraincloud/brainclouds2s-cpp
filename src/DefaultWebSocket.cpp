@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iostream>
 #include <cctype>
+#include <sys/stat.h>
 #include <brainclouds2s.h>
 
 #define MAX_PAYLOAD (64 * 1024)
@@ -16,7 +17,6 @@ namespace BrainCloud
 {
     // logging options include: LLL_DEBUG | LLL_USER | LLL_ERR | LLL_WARN | LLL_NOTICE
     // call lws_set_log_level from main
-    static std::string ca_bundle;
 
     static struct lws_protocols protocols[] = {
         {
@@ -45,9 +45,6 @@ namespace BrainCloud
         rtrim(msg);
         s2s_log("[LWS] ", msg);
     }
-
-    static std::vector<std::string> full_certs;
-    static bool added = false;
 
     IWebSocket* IWebSocket::create(const std::string& address, int port, const std::map<std::string, std::string>& headers)
     {
@@ -124,9 +121,15 @@ namespace BrainCloud
 
             lws_set_log_level(LLL_ERR | LLL_WARN | LLL_NOTICE, lwsLogCb);
 
-            #if !defined(BC_SSL_ALLOW_SELFSIGNED)
+#if !defined(BC_SSL_ALLOW_SELFSIGNED)
+            // Adds the bundled CA file to the system certificates when it's there; a deployed
+            // program often doesn't have it, since the path points into the lib's source folder.
+            struct stat caInfo;
+            if (stat(CACERTS_FILE_PATH, &caInfo) == 0)
+            {
                 info.ssl_ca_filepath = CACERTS_FILE_PATH;
-            #endif
+            }
+#endif
 
             std::unique_lock<std::mutex> lock(lwsContextMutex);
             _pLwsContext = lws_create_context(&info);
@@ -260,66 +263,12 @@ namespace BrainCloud
                 pWebSocket->processSendQueue();
                 break;
             }
-#if defined(BC_MBEDTLS_OFF) && !defined(BC_SSL_ALLOW_SELFSIGNED)
-            case LWS_CALLBACK_OPENSSL_LOAD_EXTRA_CLIENT_VERIFY_CERTS:
-            {
-                if(!added)
-                    pWebSocket->addExtraRootCerts((SSL_CTX *)user);
-                added = true;
-
-                break;
-            }
-#endif
             default:
                 break;
         }
 
         return 0;
     }
-
-#if defined(BC_MBEDTLS_OFF) && !defined(BC_SSL_ALLOW_SELFSIGNED)
-
-    void DefaultWebSocket::addExtraRootCerts(SSL_CTX *ssl_ctx) {
-        for (std::vector<std::string>::iterator cert = full_certs.begin();
-             cert < full_certs.end(); ++cert){
-            addCertString(*cert, ssl_ctx);
-        }
-    }
-
-    void DefaultWebSocket::addCertString(std::string certString, SSL_CTX *ssl_ctx) {
-
-        lws_filepos_t amount = 0;
-        const uint8_t *up;
-        uint8_t *up1;
-        uint8_t *pem;
-        size_t decodedlen;
-
-        std::string stripped_cert = certString.replace(0, strlen("-----BEGIN CERTIFICATE-----\n"), "");
-
-        size_t npos = stripped_cert.find("-----END CERTIFICATE-----");
-
-        stripped_cert = stripped_cert.replace(npos, strlen("-----END CERTIFICATE-----"), "");
-
-        const char *cacert = stripped_cert.c_str();
-        size_t calen = stripped_cert.length();
-        decodedlen = (calen * 3) / 4;
-        pem = (uint8_t*)malloc(decodedlen);
-
-        amount = lws_b64_decode_string_len((char *) cacert, calen,
-                                           (char *) pem, (int) (long long) decodedlen);
-
-        X509* client_CA = d2i_X509(NULL, (const unsigned char **)(&pem), (long)amount);
-
-        if(client_CA != NULL){
-            X509_STORE* x509_store = SSL_CTX_get_cert_store(ssl_ctx);
-            X509_STORE_add_cert(x509_store, client_CA);
-            X509_free(client_CA);
-        }
-        else{
-            free(pem);
-        }
-    }
-#endif
 
     bool DefaultWebSocket::isValid()
     {

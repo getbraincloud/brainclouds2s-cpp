@@ -419,5 +419,57 @@ TEST_CASE("Heartbeat", "[S2S]")
         REQUIRE(runAuth(pCanned));
         REQUIRE(pumpUntil(pCanned, [&] { return server.timesSent("HEARTBEAT") > 0; }, 3000));
         REQUIRE(server.sent.back().sessionId == "session-1");
+
+        // Canned: a failed heartbeat calls back the requests queued behind it
+        CannedServer failing;
+        failing.onAuth = [](int n) { return CannedServer::authOk(n, n == 1 ? 1 : 1800); };
+        failing.onRequest = [](const CannedServer::Sent& s, int)
+        {
+            return s.operation == "HEARTBEAT"
+                ? std::string("{\"packetId\":1,\"messageResponses\":[{\"status\":500,\"reason_code\":50000}]}")
+                : CannedServer::ok();
+        };
+        auto pFailing = failing.createContext(true);
+        REQUIRE(parseJson(pFailing->requestSync(CannedServer::script("Auth")))["status"].asInt() == 200);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+
+        // A is answered after the heartbeat is queued, so B and C queue behind the heartbeat.
+        // B's callback queues D, which must authenticate and send once.
+        std::vector<std::string> results;
+        auto collect = [&](const std::string& name)
+        {
+            return [&results, name](const std::string& r) { results.push_back(name + r); };
+        };
+        pFailing->request(CannedServer::script("A"), [&](const std::string& r)
+        {
+            results.push_back("A" + r);
+            pFailing->request(CannedServer::script("B"), [&](const std::string& r)
+            {
+                results.push_back("B" + r);
+                pFailing->request(CannedServer::script("D"), collect("D"));
+            });
+            pFailing->request(CannedServer::script("C"), collect("C"));
+        });
+        REQUIRE(pumpUntil(pFailing, [&] { return results.size() >= 4; }));
+        pFailing->runCallbacks(50); // catch a duplicate callback
+
+        REQUIRE(results.size() == 4);
+        REQUIRE(results[0][0] == 'A');
+        REQUIRE(results[1][0] == 'B');
+        REQUIRE(results[2][0] == 'C');
+        REQUIRE(results[3][0] == 'D');
+        for (int i = 1; i <= 2; i++)
+        {
+            Json::Value v = parseJson(results[i].substr(1));
+            REQUIRE(v["status"].asInt() == 900);
+            REQUIRE(v["message"].asString().find("Heartbeat") != std::string::npos);
+        }
+        REQUIRE(parseJson(results[3].substr(1))["status"].asInt() == 200);
+        REQUIRE(failing.timesSent("HEARTBEAT") == 1);
+        REQUIRE(failing.timesSent("B") == 0);
+        REQUIRE(failing.timesSent("C") == 0);
+        REQUIRE(failing.timesSent("D") == 1);
+        REQUIRE(failing.authCount == 2);
+        REQUIRE(pFailing->getSessionId() == "session-2");
     }
 }

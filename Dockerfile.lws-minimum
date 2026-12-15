@@ -1,27 +1,22 @@
 # Builds the lib against an installed libwebsockets, by default the oldest
 # version the lib is tested with (see the check in include/DefaultWebSocket.h).
-# The installed libwebsockets uses OpenSSL (its default) and provides both its
-# static ("websockets") and shared ("websockets_shared") targets.
-#
-# Steps 1, 3, 4 and 5 build the lib in its default TLS mode (mbedTLS) against
-# that OpenSSL libwebsockets. The lib's own code doesn't call mbedTLS, so this
-# works, but it isn't a matched setup: it's what a project with its own
-# OpenSSL libwebsockets (such as the brainCloud Relay Server) gets today.
-# Steps 2 and 6 build the matched setup, BC_USE_OPENSSL=ON.
+# The main install uses OpenSSL (the libwebsockets default) and provides both
+# its static ("websockets") and shared ("websockets_shared") targets. A second
+# install of the same version uses mbedTLS.
 #
 # 1. The lib and its unit tests, BCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON
-# 2. The same, with BC_USE_OPENSSL=ON
-# 3. The same as 1, with BCS2S_LIBWEBSOCKETS_TARGET=websockets_shared
-# 4. tests/consumer: a project that finds its own libwebsockets, then adds the
+# 2. The same, with BCS2S_LIBWEBSOCKETS_TARGET=websockets_shared
+# 3. tests/consumer: a project that finds its own libwebsockets, then adds the
 #    lib with add_subdirectory (as programs that use libwebsockets themselves
 #    do), linking the static target
-# 5. tests/consumer linking the shared target. A shared libwebsockets exports
+# 4. tests/consumer linking the shared target. A shared libwebsockets exports
 #    only its public symbols, so this catches the lib using one that isn't.
 #    It also checks no static copy of libwebsockets was linked in.
-# 6. As 5, with BC_USE_OPENSSL=ON
+# 5. tests/consumer with the mbedTLS libwebsockets
+# 6. A leftover BC_USE_OPENSSL only warns
 #
 # This only compiles and links; running the unit tests needs an ids.txt with
-# real credentials. The lib/ submodules (jsoncpp, mbedtls) must be checked out.
+# real credentials. The lib/jsoncpp-1.0.0 submodule must be checked out.
 #
 #   docker build -f Dockerfile.lws-minimum .
 #
@@ -38,16 +33,23 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     git \
     libcurl4-openssl-dev \
     libssl-dev \
+    libmbedtls-dev \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Build and install libwebsockets from source. Without -Werror, so warnings
-# from a newer compiler don't stop older libwebsockets versions building.
+# Build and install libwebsockets from source: OpenSSL into /usr/local,
+# mbedTLS into /opt/lws-mbedtls. Without -Werror, so warnings from a newer
+# compiler don't stop older libwebsockets versions building.
 ARG LWS_VERSION=v4.3.0
 RUN git clone --branch $LWS_VERSION --depth 1 https://github.com/warmcat/libwebsockets.git /tmp/libwebsockets && \
     cmake -S /tmp/libwebsockets -B /tmp/libwebsockets/build -DLWS_WITHOUT_TESTAPPS=ON -DDISABLE_WERROR=ON && \
     cmake --build /tmp/libwebsockets/build -j"$(nproc)" && \
     cmake --install /tmp/libwebsockets/build && \
+    cmake -S /tmp/libwebsockets -B /tmp/libwebsockets/build-mbedtls -DLWS_WITHOUT_TESTAPPS=ON -DDISABLE_WERROR=ON \
+        -DLWS_WITH_MBEDTLS=ON -DCMAKE_INSTALL_PREFIX=/opt/lws-mbedtls && \
+    cmake --build /tmp/libwebsockets/build-mbedtls -j"$(nproc)" && \
+    cmake --install /tmp/libwebsockets/build-mbedtls && \
+    grep -q '#define LWS_WITH_MBEDTLS' /opt/lws-mbedtls/include/lws_config.h && \
     ldconfig && \
     rm -rf /tmp/libwebsockets
 
@@ -67,24 +69,25 @@ RUN cmake -S . -B build-system -DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON -DBUILD_TESTS
     cmake --build build-system -j"$(nproc)" --target testbcs2s
 
 # 2.
-RUN cmake -S . -B build-system-openssl -DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON -DBC_USE_OPENSSL=ON -DBUILD_TESTS=ON && \
-    cmake --build build-system-openssl -j"$(nproc)" --target testbcs2s
-
-# 3.
 RUN cmake -S . -B build-system-shared -DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON -DBCS2S_LIBWEBSOCKETS_TARGET=websockets_shared -DBUILD_TESTS=ON && \
     cmake --build build-system-shared -j"$(nproc)" --target testbcs2s
 
-# 4.
+# 3.
 RUN cmake -S tests/consumer -B build-consumer && \
     cmake --build build-consumer -j"$(nproc)"
 
-# 5.
+# 4.
 RUN cmake -S tests/consumer -B build-consumer-shared -DBCS2S_LIBWEBSOCKETS_TARGET=websockets_shared && \
     cmake --build build-consumer-shared -j"$(nproc)" && \
     ldd build-consumer-shared/bcs2s_consumer | grep libwebsockets && \
     if nm build-consumer-shared/bcs2s_consumer | grep -q ' T lws_create_context'; then \
         echo "a static copy of libwebsockets was linked in" && exit 1; fi
 
+# 5.
+RUN cmake -S tests/consumer -B build-consumer-mbedtls -DCMAKE_PREFIX_PATH=/opt/lws-mbedtls -DBCS2S_LIBWEBSOCKETS_TARGET=websockets_shared && \
+    cmake --build build-consumer-mbedtls -j"$(nproc)" && \
+    LD_LIBRARY_PATH=/opt/lws-mbedtls/lib ldd build-consumer-mbedtls/bcs2s_consumer | grep /opt/lws-mbedtls/
+
 # 6.
-RUN cmake -S tests/consumer -B build-consumer-shared-openssl -DBCS2S_LIBWEBSOCKETS_TARGET=websockets_shared -DBC_USE_OPENSSL=ON && \
-    cmake --build build-consumer-shared-openssl -j"$(nproc)"
+RUN cmake -S . -B build-obsolete-option -DBCS2S_USE_SYSTEM_LIBWEBSOCKETS=ON -DBC_USE_OPENSSL=ON 2>&1 | tee /tmp/configure.log && \
+    grep -q 'BC_USE_OPENSSL no longer has any effect' /tmp/configure.log
