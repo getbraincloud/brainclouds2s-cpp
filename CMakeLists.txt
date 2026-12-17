@@ -100,7 +100,10 @@ if (USE_LIBWEBSOCKETS)
     option(ENABLE_PROGRAMS "" OFF)
 	if (BC_USE_OPENSSL)
 
-		set(OPENSSL_USE_STATIC_LIBS TRUE)
+		# Windows takes OpenSSL from vcpkg, whose default triplet is DLLs.
+		if (NOT WIN32)
+			set(OPENSSL_USE_STATIC_LIBS TRUE)
+		endif()
 		find_package(OpenSSL REQUIRED)
 		set(OPENSSL_FOUND 1)
 		set(BC_OPENSSL_INCLUDE_DIRS "${OPENSSL_INCLUDE_DIR}")
